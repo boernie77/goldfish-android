@@ -51,6 +51,8 @@ data class LibraryState(
     val library: Library? = null,
     val items: List<Item> = emptyList(),
     val folders: List<FolderItem> = emptyList(),
+    // Bilder der aktuellen Ebene (Bilder-Bibliotheken, Server 1.6.12+).
+    val images: List<com.goldfish.android.data.model.ImageItem> = emptyList(),
     val errorMessage: String? = null,
     val baseUrl: String = "",
     val downloadedItemIds: Set<Int> = emptySet(),
@@ -543,6 +545,7 @@ class LibraryViewModel @Inject constructor(
             isLoading = true,
             errorMessage = null,
             folders = emptyList(),
+            images = emptyList(),
             seasonData = null,
             stats = null
         ) }
@@ -569,6 +572,9 @@ class LibraryViewModel @Inject constructor(
         val kind = st.library?.kind ?: ""
         val isPrivate = kind == "private"
         val isTv = kind == "tv"
+        // Bilder-Bibliothek: nie flatten (Browser 1.6.20) — Bilder gibt es nur
+        // ordnerweise. Flat-Sorts sortieren hier die sichtbare Ebene.
+        val imagesLib = isImagesLib(st.library)
 
         // OFFLINE-FAST-PATH — wenn Filter an: alles aus Room, kein Server.
         if (st.offlineOnly) {
@@ -581,7 +587,7 @@ class LibraryViewModel @Inject constructor(
         // /Staffel-Struktur und zeigen die Top-Videos der GANZEN Library. Wir
         // umgehen daher Season-/Folder-/Drilldown-Branches komplett und holen
         // direkt flach (loadItems setzt folderParam=null bei diesen Modi).
-        if (isFlatSortMode(st.sortMode)) {
+        if (isFlatSortMode(st.sortMode) && !imagesLib) {
             if (!isStillCurrent(myGen)) return
             _state.update { it.copy(folders = emptyList(), seasonData = null) }
             loadItems(myGen)
@@ -676,7 +682,8 @@ class LibraryViewModel @Inject constructor(
 
         // Ordner anzeigen: nur für TV (Show-Ordner) und Private (Kanal-Ordner)
         // Movies zeigt Items direkt flach (wie im Browser) — keine Ordner-Ebene
-        val usesFolders = (isTv || isPrivate) && !st.flatView
+        val usesFolders = (isTv || isPrivate || imagesLib) && (!st.flatView || imagesLib)
+        if (imagesLib) loadImages(myGen)
         // Offline-Filter: Top-Folder-Set mit lokalem Inhalt vorberechnen,
         // damit wir die Server-Folder-Liste danach filtern koennen.
         val offlineFolders = if (st.offlineOnly) computeOfflineFolders(currentLibraryId)
@@ -688,14 +695,19 @@ class LibraryViewModel @Inject constructor(
         // serverseitig auf folder=currentFolder. Da der Server bei folder=...
         // rekursiv ALLE Items zurueckgibt, filtern wir client-seitig in
         // loadItems auf "direkt im currentFolder liegende" Items.
-        if (currentFolder != null && currentFolderDrilldown && !st.flatView) {
-            when (val subRes = itemRepository.getFolders(currentLibraryId, parent = currentFolder)) {
+        // Bilder-Bibliothek, Ordner OHNE Drilldown: Videos bleiben rekursiv flach
+        // (loadItems), aber Unterordner mit Bildern werden als Kachel gezeigt
+        // (Browser 1.6.21) — sonst waeren deren Bilder unerreichbar.
+        if (currentFolder != null && (currentFolderDrilldown || imagesLib) && (!st.flatView || imagesLib)) {
+            when (val subRes = itemRepository.getFolders(currentLibraryId, parent = currentFolder, images = imagesLib)) {
                 is Result.Success -> {
-                    val subs = subRes.data.sortedWith { a, b ->
+                    val raw = if (imagesLib && !currentFolderDrilldown) subRes.data.filter { it.imageCount > 0 }
+                        else subRes.data
+                    val subs = sortFoldersForLevel(raw.sortedWith { a, b ->
                         val ta = a.metadata?.title?.takeIf { it.isNotBlank() } ?: a.folder
                         val tb = b.metadata?.title?.takeIf { it.isNotBlank() } ?: b.folder
                         naturalCompare(ta, tb)
-                    }
+                    }, imagesLib)
                     if (!isStillCurrent(myGen)) return
                     _state.update { it.copy(folders = subs) }
                 }
@@ -709,7 +721,7 @@ class LibraryViewModel @Inject constructor(
         }
 
         if (currentFolder == null && usesFolders) {
-            when (val foldersResult = itemRepository.getFolders(currentLibraryId)) {
+            when (val foldersResult = itemRepository.getFolders(currentLibraryId, images = imagesLib)) {
                 is Result.Success -> {
                     val rawFolders = foldersResult.data
                     val filtered = if (st.offlineOnly) {
@@ -717,11 +729,11 @@ class LibraryViewModel @Inject constructor(
                     } else rawFolders
                     // Natural-Sort der Ordner (Browser tut das gleiche in grid.js
                     // ueber Intl.Collator numeric:true). "Staffel 2" < "Staffel 10".
-                    val folders = filtered.sortedWith { a, b ->
+                    val folders = sortFoldersForLevel(filtered.sortedWith { a, b ->
                         val ta = a.metadata?.title?.takeIf { it.isNotBlank() } ?: a.folder
                         val tb = b.metadata?.title?.takeIf { it.isNotBlank() } ?: b.folder
                         naturalCompare(ta, tb)
-                    }
+                    }, imagesLib)
                     if (!isStillCurrent(myGen)) return
                     _state.update { it.copy(folders = folders) }
                 }
@@ -767,7 +779,8 @@ class LibraryViewModel @Inject constructor(
         // Library-Root (currentFolder=null) library-weit, in einem Unterordner
         // nur dessen Inhalt (rekursiv). Daher hier currentFolder NICHT auf null
         // zwingen — nur der manuelle Flat-Toggle macht das Lib-weit.
-        val folderParam = if (st.flatView) null else currentFolder
+        val imagesLib = isImagesLib(st.library)
+        val folderParam = if (st.flatView && !imagesLib) null else currentFolder
         val buckets = st.selectedBuckets.takeIf { it.isNotEmpty() }?.toList()
 
         // Aufgegliederte Trefferanzeige (Server v1.4.22): Schauspieler-Suche
@@ -845,7 +858,8 @@ class LibraryViewModel @Inject constructor(
                 // rekursiv zurueck — wir wollen nur Items, die DIREKT in
                 // currentFolder liegen (Pendant zum Browser-Filter in grid.js).
                 val drilldownFolder = currentFolder
-                if (currentFolderDrilldown && drilldownFolder != null && !st.flatView && !isFlatSortMode(sort)) {
+                if (currentFolderDrilldown && drilldownFolder != null &&
+                    (imagesLib || (!st.flatView && !isFlatSortMode(sort)))) {
                     val prefix = "$drilldownFolder/"
                     items = items.filter {
                         val rp = it.relPath ?: return@filter false
@@ -1099,9 +1113,49 @@ class LibraryViewModel @Inject constructor(
         val url = when {
             folder.metadataId != null -> "$base/api/poster/metadata/${folder.metadataId}"
             folder.thumbItemId != null -> "$base/api/thumb/${folder.thumbItemId}"
+            folder.thumbImageId != null -> "$base/api/images/${folder.thumbImageId}/thumb"
             else -> ""
         }
         return if (url.isEmpty()) url else imageCache.preferLocal(url)
+    }
+
+    fun getImageThumbUrl(image: com.goldfish.android.data.model.ImageItem): String =
+        "${_state.value.baseUrl.trimEnd('/')}/api/images/${image.id}/thumb"
+
+    fun getImageFileUrl(image: com.goldfish.android.data.model.ImageItem): String =
+        "${_state.value.baseUrl.trimEnd('/')}/api/images/${image.id}/file"
+
+    private fun isImagesLib(lib: Library?): Boolean =
+        lib != null && lib.imagesEnabled && lib.kind != "music"
+
+    /** "Hinzugefuegt" in Bilder-Bibliotheken: Ordner nach juengstem Inhalt
+     *  (Browser sortImagesLevel). Sonst bleibt die Namens-Reihenfolge. */
+    private fun sortFoldersForLevel(folders: List<FolderItem>, imagesLib: Boolean): List<FolderItem> {
+        val st = _state.value
+        if (!imagesLib || st.sortMode != SORT_ADDED) return folders
+        val sorted = folders.sortedBy { addedKey(it.addedAt) }
+        return if (st.sortAscending) sorted else sorted.reversed()
+    }
+
+    private fun addedKey(v: String?): String = v.orEmpty().replaceFirst('T', ' ')
+
+    /** Bilder der aktuellen Ebene laden (nicht bei Suche/Favoriten). */
+    private fun loadImages(myGen: Int) {
+        val st = _state.value
+        if (st.searchQuery.isNotBlank() || st.favoritesOnly) return
+        val libId = currentLibraryId
+        val folder = currentFolder
+        viewModelScope.launch {
+            val res = itemRepository.getLibraryImages(libId, folder)
+            val list = (res as? Result.Success)?.data ?: emptyList()
+            val s = _state.value
+            val sorted = when (s.sortMode) {
+                SORT_ADDED -> list.sortedBy { addedKey(it.addedAt) }.let { if (s.sortAscending) it else it.reversed() }
+                "size" -> list.sortedBy { it.sizeBytes }.let { if (s.sortAscending) it else it.reversed() }
+                else -> list
+            }
+            if (isStillCurrent(myGen)) _state.update { it.copy(images = sorted) }
+        }
     }
 
     fun getSeasonPosterUrl(season: com.goldfish.android.data.model.SeasonInfo): String {

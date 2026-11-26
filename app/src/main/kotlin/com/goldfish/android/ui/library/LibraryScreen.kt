@@ -99,6 +99,9 @@ fun LibraryScreen(
     var drilldownDialogFor by remember { mutableStateOf<FolderItem?>(null) }
     // Fehlt-Kachel (Tatort-Katalog) angetippt → Info-Dialog wie im Browser.
     var missingInfo by remember { mutableStateOf<CatalogEntry?>(null) }
+    // Bildbetrachter (Bilder-Bibliotheken): Index des geoeffneten Bildes, -1 = zu.
+    var viewerIndex by remember { mutableStateOf(-1) }
+    var viewerSlideshow by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
     val showFileSize = state.appSettings.showFileSizeFor(library?.kind)
 
@@ -121,6 +124,16 @@ fun LibraryScreen(
             confirmButton = {
                 TextButton(onClick = { missingInfo = null }) { Text("OK") }
             }
+        )
+    }
+
+    if (viewerIndex >= 0 && state.images.isNotEmpty()) {
+        com.goldfish.android.ui.components.ImageViewerDialog(
+            images = state.images,
+            startIndex = viewerIndex,
+            fileUrl = { viewModel.getImageFileUrl(it) },
+            onDismiss = { viewerIndex = -1 },
+            autoStartSlideshow = viewerSlideshow
         )
     }
 
@@ -213,13 +226,21 @@ fun LibraryScreen(
                                 val catCount = if (folder != null && folder.contains('/') &&
                                     cat != null && cat.total > 0)
                                     " · ${cat.owned}/${cat.total} Folgen vorhanden" else ""
+                                // Bilder-Bibliotheken: "🖼 N Ordner mit Bildern · M Bilder"
+                                // der sichtbaren Ebene (Browser showImageLevelSummary).
+                                val imgFolderCount = state.folders.count { it.imageCount > 0 }
+                                val imgParts = buildList {
+                                    if (imgFolderCount > 0) add("$imgFolderCount Ordner mit Bildern")
+                                    if (state.images.isNotEmpty()) add("${state.images.size} " + if (state.images.size == 1) "Bild" else "Bilder")
+                                }
+                                val imgSummary = if (imgParts.isEmpty()) "" else " · 🖼 " + imgParts.joinToString(" · ")
                                 val subtitle = when {
                                     state.selectedSeason != null -> null
                                     state.catalogTeam != null -> library?.name
-                                    folder != null && library != null -> library.name + catCount
-                                    library != null -> formatLibraryStats(library, state.stats)
+                                    folder != null && library != null -> library.name + catCount + imgSummary
+                                    library != null -> (formatLibraryStats(library, state.stats) ?: "") + imgSummary
                                     else -> null
-                                }
+                                }?.removePrefix(" · ")?.takeIf { it.isNotBlank() }
                                 if (subtitle != null) {
                                     Text(
                                         text = subtitle,
@@ -462,8 +483,11 @@ fun LibraryScreen(
                     state.watchedFilter != WATCHED_ALL ||
                     state.selectedBuckets.isNotEmpty() ||
                     state.minRating > 0f
-                val foldersVisible = (folder == null || state.currentFolderDrilldown) &&
-                    !state.flatView &&
+                // Bilder-Bibliotheken: Ordnerkacheln auch in Ordnern ohne
+                // Drilldown (dort liefert das ViewModel nur Bild-Unterordner)
+                // und trotz Flach-Ansicht — Bilder gibt es nur ordnerweise.
+                val imagesLib = library?.imagesEnabled == true && library.kind != "music"
+                val foldersVisible = (imagesLib || ((folder == null || state.currentFolderDrilldown) && !state.flatView)) &&
                     state.folders.isNotEmpty() &&
                     !anyFilterActive
 
@@ -524,7 +548,9 @@ fun LibraryScreen(
                         matchesAlpha(name)
                     }
                 }
-                val totalKacheln = (if (foldersVisible) state.folders.size else 0) + state.items.size
+                val filteredImages = if (!imagesLib || anyFilterActive) emptyList()
+                    else state.images.filter { matchesAlpha(it.title) }
+                val totalKacheln = (if (foldersVisible) state.folders.size else 0) + state.items.size + filteredImages.size
 
                 // Sidebar IMMER sichtbar wenn ≥10 Kacheln, egal welcher Sort.
                 // Filter-Logik funktioniert auch wenn Liste nach Datum sortiert
@@ -707,7 +733,36 @@ fun LibraryScreen(
                             }
                         }
 
-                        if (filteredItems.isEmpty() && filteredFolders.isEmpty() && gridEntries.isEmpty() && genreItems.isEmpty()) {
+                        // Bilder der aktuellen Ebene — Tippen oeffnet den Betrachter.
+                        if (filteredImages.isNotEmpty()) {
+                            item(span = { GridItemSpan(columns) }) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "🖼 Bilder · ${filteredImages.size}",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = GoldfishOrange,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = {
+                                        viewerSlideshow = true
+                                        viewerIndex = 0
+                                    }) { Text("▶ Diashow", color = GoldfishOrange) }
+                                }
+                            }
+                            items(filteredImages, key = { "img-${it.id}" }) { image ->
+                                ImageCard(
+                                    title = image.title,
+                                    thumbUrl = viewModel.getImageThumbUrl(image),
+                                    isPoster = isPoster,
+                                    onClick = {
+                                        viewerSlideshow = false
+                                        viewerIndex = state.images.indexOf(image).coerceAtLeast(0)
+                                    }
+                                )
+                            }
+                        }
+
+                        if (filteredItems.isEmpty() && filteredFolders.isEmpty() && gridEntries.isEmpty() && genreItems.isEmpty() && filteredImages.isEmpty()) {
                             item(span = { GridItemSpan(columns) }) {
                                 Box(
                                     Modifier.fillMaxWidth().padding(32.dp),
@@ -1402,11 +1457,18 @@ private fun FolderCard(
 ) {
     val isTvLib = libraryKind == "tv"
     val isPrivateLib = libraryKind == "private"
-    val countLabel = when {
+    val videoLabel = when {
         isTvLib -> "${folder.count} Folgen"
         isPrivateLib -> "${folder.count} Videos"
-        else -> "${folder.count}"
+        else -> "${folder.count} Videos"
     }
+    // Bilder-Bibliotheken: "N Videos · M Bilder" wie im Browser.
+    val imageLabel = when (folder.imageCount) {
+        0 -> null
+        1 -> "1 Bild"
+        else -> "${folder.imageCount} Bilder"
+    }
+    val countLabel = listOfNotNull(videoLabel.takeIf { folder.count > 0 }, imageLabel).joinToString(" · ")
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -1484,7 +1546,7 @@ private fun FolderCard(
                     }
                 }
 
-                if (folder.count > 0 && (isTvLib || isPrivateLib)) {
+                if (countLabel.isNotEmpty() && (isTvLib || isPrivateLib || folder.imageCount > 0)) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -1524,6 +1586,31 @@ private fun FolderCard(
                     )
                 }
             }
+        }
+    }
+}
+
+/** Kachel fuer ein Bild einer Bilder-Bibliothek (Server 1.6.12+). */
+@Composable
+private fun ImageCard(title: String, thumbUrl: String, isPoster: Boolean, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column {
+            AsyncImage(
+                model = thumbUrl,
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxWidth().aspectRatio(if (isPoster) 2f / 3f else 16f / 9f)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+            )
         }
     }
 }

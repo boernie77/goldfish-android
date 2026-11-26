@@ -22,7 +22,9 @@ data class Library(
     val name: String,
     val kind: String, // "movies", "tv", "private", "music"
     val sortOrder: Int = 0,
-    val channelLabelOnTop: Boolean = true
+    val channelLabelOnTop: Boolean = true,
+    // Server 1.6.12+: Bibliothek liest zusaetzlich Bilder ein ("🖼 Bilder").
+    val imagesEnabled: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -204,7 +206,25 @@ data class FolderItem(
     @Json(name = "thumbItemId") val thumbItemId: Int? = null,
     val metadataId: Int? = null,
     val metadata: Metadata? = null,
-    val drilldown: Boolean = false
+    val drilldown: Boolean = false,
+    // Bilder-Bibliotheken (Server 1.6.12+, nur mit ?images=1): Bilder in/unter
+    // diesem Ordner + Vorschaubild. Reine Bild-Ordner haben itemCount 0.
+    val imageCount: Int = 0,
+    val thumbImageId: Int? = null,
+    val addedAt: String? = null
+)
+
+/** Bild einer Bilder-Bibliothek (`GET /api/libraries/{id}/images?folder=`). */
+@JsonClass(generateAdapter = true)
+data class ImageItem(
+    val id: Int,
+    val libraryId: Int = 0,
+    val relPath: String = "",
+    val title: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val sizeBytes: Long = 0,
+    val addedAt: String? = null
 )
 
 @JsonClass(generateAdapter = true)

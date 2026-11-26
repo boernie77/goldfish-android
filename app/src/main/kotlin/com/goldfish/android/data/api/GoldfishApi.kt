@@ -141,8 +141,16 @@ interface GoldfishApi {
         @Path("id") libraryId: Int,
         // Wenn gesetzt: liefert direkte Unterordner dieses Parent-Pfads
         // (Drilldown-Modus). Ohne parent: Top-Level-Folders.
-        @Query("parent") parent: String? = null
+        @Query("parent") parent: String? = null,
+        // "1" = Bild-Ordner + imageCount mitliefern (Server 1.6.12+).
+        @Query("images") images: String? = null
     ): Response<List<FolderItem>>
+
+    @GET("api/libraries/{id}/images")
+    suspend fun getLibraryImages(
+        @Path("id") libraryId: Int,
+        @Query("folder") folder: String
+    ): Response<List<com.goldfish.android.data.model.ImageItem>>
 
     @PUT("api/libraries/{id}/folders/drilldown")
     suspend fun setFolderDrilldown(

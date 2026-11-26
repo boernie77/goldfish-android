@@ -332,11 +332,12 @@ class ItemRepository @Inject constructor(
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Result.Error(e.message ?: "Unbekannter Fehler") }
     }
 
-    suspend fun getFolders(libraryId: Int, parent: String? = null): Result<List<FolderItem>> {
-        val cacheKey = if (parent.isNullOrBlank()) "folders:$libraryId" else "folders:$libraryId:$parent"
+    suspend fun getFolders(libraryId: Int, parent: String? = null, images: Boolean = false): Result<List<FolderItem>> {
+        val base = if (parent.isNullOrBlank()) "folders:$libraryId" else "folders:$libraryId:$parent"
+        val cacheKey = if (images) "$base#img" else base
         return cached(cacheKey, ttlMs = 60_000L) {
             try {
-                val response = apiClientProvider.api.getFolders(libraryId, parent)
+                val response = apiClientProvider.api.getFolders(libraryId, parent, if (images) "1" else null)
                 if (response.isSuccessful) {
                     val folders = response.body() ?: emptyList()
                     // Folder-Cache (Room) nur fuer Top-Level — Subfolders sind
@@ -385,6 +386,16 @@ class ItemRepository @Inject constructor(
             else Result.Error("HTTP ${response.code()}")
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Result.Error(e.message ?: "Unbekannter Fehler") }
     }
+
+    /** Bilder direkt in `folder` ("" = Wurzel) einer Bilder-Bibliothek. */
+    suspend fun getLibraryImages(libraryId: Int, folder: String?): Result<List<com.goldfish.android.data.model.ImageItem>> =
+        cached("images:$libraryId:${folder.orEmpty()}", ttlMs = 60_000L) {
+            try {
+                val response = apiClientProvider.api.getLibraryImages(libraryId, folder.orEmpty())
+                if (response.isSuccessful) Result.Success(response.body() ?: emptyList())
+                else Result.Error("HTTP ${response.code()}")
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Result.Error(e.message ?: "Unbekannter Fehler") }
+        }
 
     suspend fun getLibraryStats(libraryId: Int, folder: String? = null): Result<LibraryStats> =
         cached("libstats:$libraryId:${folder.orEmpty()}", ttlMs = 60_000L) {
