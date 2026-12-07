@@ -955,7 +955,7 @@ private fun FilterToolbar(
  * Index in die Buchstaben-Liste).
  */
 @Composable
-private fun AlphaSidebar(
+internal fun AlphaSidebar(
     activeLetter: String?,
     onLetterTap: (String) -> Unit
 ) {

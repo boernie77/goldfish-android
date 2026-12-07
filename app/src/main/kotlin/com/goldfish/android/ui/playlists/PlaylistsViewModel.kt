@@ -68,6 +68,12 @@ class PlaylistsViewModel @Inject constructor(
         }
     }
 
+    /** Zufälliges Video: aus der offenen Playlist, sonst aus irgendeiner Video-Playlist. */
+    suspend fun randomItem(): Item? {
+        val id = _state.value.selectedPlaylist?.id?.toString() ?: "any"
+        return itemRepository.getRandomItem(playlistId = id)
+    }
+
     fun closePlaylist() {
         _state.update { it.copy(selectedPlaylist = null, playlistItems = emptyList()) }
     }

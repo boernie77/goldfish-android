@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material3.*
@@ -27,6 +28,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.goldfish.android.data.model.Item
 import com.goldfish.android.data.model.Playlist
 import com.goldfish.android.ui.components.VideoCard
+import com.goldfish.android.ui.library.AlphaSidebar
+import kotlinx.coroutines.launch
 import com.goldfish.android.ui.theme.GoldfishOrange
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -34,9 +37,19 @@ import com.goldfish.android.ui.theme.GoldfishOrange
 fun PlaylistsScreen(
     onNavigateToItem: (Int) -> Unit,
     onBack: () -> Unit,
+    onPlayRandom: (playlistId: String, itemId: Int) -> Unit = { _, _ -> },
     viewModel: PlaylistsViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    // A–Z-Leiste der Playlist-Übersicht (Filter nach Anfangsbuchstabe, wie im Browser).
+    var alphaFilter by remember { mutableStateOf<String?>(null) }
+    fun matchesAlpha(name: String): Boolean {
+        val f = alphaFilter ?: return true
+        val t = name.trimStart { !it.isLetterOrDigit() }.uppercase()
+        if (t.isEmpty()) return false
+        return if (f == "#") t[0].isDigit() else t.startsWith(f)
+    }
     var showCreateDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
 
@@ -46,7 +59,8 @@ fun PlaylistsScreen(
         else -> 2
     }
     val gap = 8.dp
-    val cardWidth = ((screenWidthDp.dp - gap * (columns + 1)) / columns)
+    // 30.dp = Platz für die A–Z-Leiste rechts
+    val cardWidth = ((screenWidthDp.dp - 30.dp - gap * (columns + 1)) / columns)
 
     if (showCreateDialog) {
         AlertDialog(
@@ -99,6 +113,17 @@ fun PlaylistsScreen(
                     }
                 },
                 actions = {
+                    // Zufällig abspielen: in einer geöffneten Playlist nur daraus, sonst aus allen Video-Playlists.
+                    if (!state.isLoading && (state.selectedPlaylist != null || state.playlists.isNotEmpty())) {
+                        IconButton(onClick = {
+                            scope.launch {
+                                val pid = state.selectedPlaylist?.id?.toString() ?: "any"
+                                viewModel.randomItem()?.let { onPlayRandom(pid, it.id) }
+                            }
+                        }) {
+                            Icon(Icons.Filled.Casino, contentDescription = "Zufällig abspielen", tint = GoldfishOrange)
+                        }
+                    }
                     if (state.selectedPlaylist == null) {
                         IconButton(onClick = { showCreateDialog = true }) {
                             Icon(Icons.Filled.Add, contentDescription = "Neue Playlist", tint = GoldfishOrange)
@@ -166,15 +191,17 @@ fun PlaylistsScreen(
                     }
                 }
                 else -> {
-                    // Playlists grid
+                    // Playlists grid (mit A–Z-Leiste rechts)
+                    val visiblePlaylists = state.playlists.filter { matchesAlpha(it.name) }
+                    Row(Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         contentPadding = PaddingValues(gap),
                         horizontalArrangement = Arrangement.spacedBy(gap),
                         verticalArrangement = Arrangement.spacedBy(gap),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.weight(1f).fillMaxHeight()
                     ) {
-                        items(state.playlists) { playlist ->
+                        items(visiblePlaylists) { playlist ->
                             PlaylistCard(
                                 playlist = playlist,
                                 baseUrl = state.baseUrl,
@@ -202,6 +229,13 @@ fun PlaylistsScreen(
                                 }
                             }
                         }
+                    }
+                    if (state.playlists.size >= 10) {
+                        AlphaSidebar(
+                            activeLetter = alphaFilter,
+                            onLetterTap = { letter -> alphaFilter = if (alphaFilter == letter) null else letter }
+                        )
+                    }
                     }
                 }
             }

@@ -85,8 +85,15 @@ class ItemRepository @Inject constructor(
         libraryId: Int? = null,
         folder: String? = null,
         watched: String? = null,
-        libraryIds: List<Int>? = null   // mehrere Libraries (virtuelle Zusammenlegung)
+        libraryIds: List<Int>? = null,  // mehrere Libraries (virtuelle Zusammenlegung)
+        playlistId: String? = null      // "any" oder Playlist-ID (Zufall aus Playlists, nur online)
     ): Item? {
+        if (playlistId != null) {
+            return try {
+                val response = apiClientProvider.api.getRandomItem(playlistId = playlistId)
+                if (response.isSuccessful) response.body() else null
+            } catch (e: Exception) { null }
+        }
         // Offline-Mode: rein aus DB picken (kein Server-Call, kein DNS-Lookup).
         val offline = try { settingsDataStore.settings.first().offlineOnly } catch (_: Exception) { false }
         if (offline) {

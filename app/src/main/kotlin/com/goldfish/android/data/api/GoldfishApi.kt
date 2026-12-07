@@ -68,7 +68,9 @@ interface GoldfishApi {
     suspend fun getRandomItem(
         @Query("libraryId") libraryIds: List<Int>? = null,
         @Query("folder") folder: String? = null,
-        @Query("watched") watched: String? = null
+        @Query("watched") watched: String? = null,
+        // "any" = irgendeine Video-Playlist (Playlist-Übersicht), sonst eine konkrete Playlist-ID.
+        @Query("playlistId") playlistId: String? = null
     ): Response<Item>
 
     @GET("api/items/{id}/variants")

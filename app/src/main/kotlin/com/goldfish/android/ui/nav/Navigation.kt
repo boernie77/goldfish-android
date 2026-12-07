@@ -83,6 +83,10 @@ sealed class Screen(val route: String) {
         fun createRoute(ids: List<Int>, itemId: Int) =
             "player-random-merged/${ids.joinToString(",")}/$itemId"
     }
+    // Zufall aus Playlists: playlistId = "any" (Übersicht) oder Playlist-ID
+    object PlayerRandomPlaylist : Screen("player-random-playlist/{playlistId}/{itemId}") {
+        fun createRoute(playlistId: String, itemId: Int) = "player-random-playlist/$playlistId/$itemId"
+    }
     object Settings : Screen("settings")
     object WatchLink : Screen("settings/watch-link")
     object Collections : Screen("collections")
@@ -468,7 +472,43 @@ fun GoldfishNavHost(
                 onNavigateToItem = { itemId ->
                     navController.navigate(Screen.Detail.createRoute(itemId))
                 },
+                onPlayRandom = { playlistId, itemId ->
+                    navController.navigate(Screen.PlayerRandomPlaylist.createRoute(playlistId, itemId))
+                },
                 onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            Screen.PlayerRandomPlaylist.route,
+            arguments = listOf(
+                navArgument("playlistId") { type = NavType.StringType },
+                navArgument("itemId") { type = NavType.IntType }
+            )
+        ) { backStackEntry ->
+            val playlistId = backStackEntry.arguments?.getString("playlistId") ?: return@composable
+            val itemId = backStackEntry.arguments?.getInt("itemId") ?: return@composable
+            val randomRepo = remember {
+                try {
+                    EntryPointAccessors.fromApplication<ItemRepositoryEntryPoint>(
+                        navController.context
+                    ).itemRepository()
+                } catch (e: Exception) { null }
+            }
+            val scope = rememberCoroutineScope()
+            PlayerScreen(
+                itemId = itemId,
+                onBack = { navController.popBackStack() },
+                onNextRandom = {
+                    scope.launch {
+                        val next = randomRepo?.getRandomItem(playlistId = playlistId)
+                        if (next != null) {
+                            navController.navigate(Screen.PlayerRandomPlaylist.createRoute(playlistId, next.id)) {
+                                popUpTo(Screen.PlayerRandomPlaylist.route) { inclusive = true }
+                            }
+                        }
+                    }
+                }
             )
         }
 
